@@ -137,6 +137,23 @@ def cmd_cached(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_cotacao(texto: str) -> dict[str, float]:
+    """Lê ``USD=5.40,CAD=3.95`` como dicionário de cotações em BRL."""
+    taxas: dict[str, float] = {}
+    for parte in texto.split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        moeda, _, valor = parte.partition("=")
+        if not valor:
+            raise ValueError(f"Cotação sem valor: {parte!r}. Use USD=5.40,CAD=3.95.")
+        try:
+            taxas[moeda.strip().upper()] = float(valor)
+        except ValueError:
+            raise ValueError(f"Cotação inválida: {parte!r}.") from None
+    return taxas
+
+
 def _janelas(args: argparse.Namespace) -> tuple[list[str], list[str], str]:
     """Resolve as janelas de ida e volta, do preset de Carnaval ou das flags."""
     if args.carnaval:
@@ -186,9 +203,17 @@ def cmd_comparar(client: SeatsAeroClient | None, args: argparse.Namespace) -> in
         on_error=lambda c, e: falhas.append(f"{c.ida}/{c.volta}: {e}"),
     )
 
+    if args.cotacao:
+        taxas_cambio = parse_cotacao(args.cotacao)
+        for combo in grade:
+            combo.cotacoes.update(taxas_cambio)
+
     if client is not None:
         try:
-            preencher_milhas(grade, client, cabin=cabine)
+            preencher_milhas(
+                grade, client, cabin=cabine,
+                sources=args.programas, min_assentos=args.min_assentos,
+            )
         except SeatsAeroError as exc:
             print(f"aviso: lado milhas indisponível ({exc})", file=sys.stderr)
     else:
@@ -347,6 +372,18 @@ def build_parser() -> argparse.ArgumentParser:
     cp = sub.add_parser("comparar", help="Cruza dinheiro × milhas e calcula R$/1.000 milhas.")
     add_janelas(cp)
     cp.add_argument("--direto", action="store_true", help="Somente voos sem escala.")
+    cp.add_argument("--programas", help="Restringe as fontes, ex.: smiles,aeroplan.")
+    cp.add_argument(
+        "--min-assentos",
+        type=int,
+        default=1,
+        help="Descarta resgates com menos assentos que isto (padrão 1 — a API "
+             "marca como disponível oferta com 0 assentos).",
+    )
+    cp.add_argument(
+        "--cotacao",
+        help="Câmbio do dia para as taxas em moeda estrangeira, ex.: USD=5.40,CAD=3.95.",
+    )
     cp.set_defaults(func=cmd_comparar, precisa_chave=False)
 
     mo = sub.add_parser("monitorar", help="Tira um retrato de preço para o histórico.")

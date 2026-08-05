@@ -118,17 +118,34 @@ mostra só o dinheiro.
 python3 -m milhas comparar --de CNF --para SSA --carnaval 2027
 ```
 
-Os preços em dinheiro abaixo são de uma execução real; as colunas de milhas
-são ilustrativas (dependem da sua conta no seats.aero):
+Execução real, CNF↔SSA no Carnaval 2027:
 
 ```
-Carnaval 2027 — sábado 06/02, terça 09/02, cinzas 10/02
-
-Ida         Volta        N    Dinheiro  Cia     Voo         Milhas    Taxas  R$/1k mi  Veredito
-2027-02-06  2027-02-12   6      R$ 994  Gol     1 parada         —        —         —  sem comparação
-2027-02-03  2027-02-12   9    R$ 1.612  Gol     direto           —        —         —  sem comparação
-2027-02-03  2027-02-10   7    R$ 1.853  Azul    direto           —        —         —  sem comparação
+Ida         Volta        N    Dinheiro  Cia     Voo        Milhas   Taxas  Programa  Vagas  R$/1k mi  Veredito
+2027-02-06  2027-02-12   6      R$ 994  Gol     1 parada   36.800  R$ 247  smiles/a      4    ~20,29  vale a milha
+2027-02-03  2027-02-12   9    R$ 1.612  Gol     direto     20.000  R$ 405  aeroplan      4    ~60,36  ótimo resgate
+2027-02-06  2027-02-11   5    R$ 1.692  Gol     1 parada   92.900   R$ 88  smiles        9     17,27  melhor pagar
+2027-02-03  2027-02-13  10    R$ 1.853  Azul    direto     20.000  R$ 404  aeroplan      4    ~72,43  ótimo resgate
 ```
+
+Três colunas existem para não deixar você tomar decisão com número bonito e
+inútil:
+
+- **Vagas** — a API marca `YAvailable: true` em oferta com `YRemainingSeats: 0`.
+  Sem filtrar, a mais barata da grade costuma ser justamente a que não dá para
+  reservar, e ela puxa o cpm para cima. O padrão é `--min-assentos 1`.
+- **Programa** — 20.000 milhas Aeroplan e 90.000 Smiles não são a mesma
+  decisão. Sem saber de que programa veio, o cpm não ajuda.
+- **`~` no cpm** — taxas convertidas com cotação estimada. Smiles cobra em BRL,
+  AAdvantage em USD, Aeroplan em CAD; comparar com um preço em reais exige
+  converter. Nenhuma API de câmbio é alcançável do ambiente remoto, então há
+  um fallback estático em `COTACOES_FALLBACK` — passe `--cotacao USD=5.40,CAD=3.95`
+  para o câmbio do dia e o `~` some.
+
+Uma ressalva que o formato não expressa: a passagem em dinheiro e o resgate em
+milhas raramente são o mesmo voo. A tabela compara *a melhor opção pagando* com
+*a melhor opção resgatando* nas mesmas datas — que é a decisão real, mas não
+garante mesmo horário nem mesma companhia.
 
 `--carnaval ANO` calcula as datas sozinho (Páscoa por Meeus/Butcher, menos 47
 dias): ida da quarta anterior ao sábado de Carnaval, volta da quarta de Cinzas
@@ -199,10 +216,14 @@ em `tests/fixtures/`.
 
 ## Rodando no Claude Code na web
 
-`seats.aero` e `google.com` passam na política de egress padrão. A chave do
-seats.aero precisa estar como **variável de ambiente do ambiente remoto**
-(`SEATS_AERO_API_KEY`), não no chat e não no repositório — cada sessão sobe
-num container novo, então um `.env` local não sobrevive.
+`seats.aero` e `google.com` passam na política de egress padrão — confirmado
+com a Partner API respondendo 200 em consulta autenticada.
+
+A chave precisa estar como **variável de ambiente do ambiente remoto**
+(`SEATS_AERO_API_KEY`), configurada nas opções do ambiente. Não adianta um
+`.env` local: cada sessão e cada disparo de rotina sobem num container novo,
+que clona o repositório do zero. E `.env` está no `.gitignore` justamente para
+a chave nunca entrar no histórico do git.
 
 Fontes de tarifa em dinheiro que **não** funcionam neste ambiente, testadas:
 Skyscanner e Azul caem em anti-bot (PerimeterX e Akamai). Kayak, Momondo,

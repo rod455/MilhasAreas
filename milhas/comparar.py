@@ -12,7 +12,7 @@ o resgate. Abaixo do que você paga para comprar milha, não compensa.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Iterable, Sequence
 
@@ -27,6 +27,39 @@ CPM_REFERENCIA = 18.0
 # Tradução da cabine interna (Y/W/J/F) para o nome que a API do seats.aero usa.
 CABIN_API_NAME = {"Y": "economy", "W": "premium", "J": "business", "F": "first"}
 
+# As taxas do seats.aero vêm na moeda do programa: Smiles em BRL, AAdvantage
+# em USD, Aeroplan em CAD. Comparar com um preço em reais exige converter —
+# sem isso, USD 6,90 vira R$ 6,90 e o resgate parece melhor do que é.
+#
+# Nenhuma API de câmbio é alcançável do ambiente remoto, então estas cotações
+# são um fallback estático. Estão desatualizadas por definição: passe
+# `--cotacao USD=5.40,CAD=3.95` para usar as do dia. Toda linha que depender
+# do fallback sai marcada com `~` no cpm.
+COTACOES_FALLBACK = {
+    "BRL": 1.0,
+    "USD": 5.40,
+    "CAD": 3.95,
+    "EUR": 5.90,
+    "GBP": 6.90,
+}
+
+
+def converter(valor: float | None, moeda: str, cotacoes: dict[str, float]) -> tuple[float | None, bool]:
+    """Converte para BRL. Devolve ``(valor, exato)``.
+
+    ``exato`` é falso quando a moeda precisou de uma cotação estimada — o
+    chamador usa isso para marcar o resultado em vez de fingir precisão.
+    """
+    if valor is None:
+        return None, True
+    codigo = (moeda or "BRL").strip().upper()
+    if codigo in ("BRL", "R$", ""):
+        return valor, True
+    taxa = cotacoes.get(codigo)
+    if taxa is None:
+        return None, False
+    return valor * taxa, False
+
 
 @dataclass
 class Combo:
@@ -39,10 +72,25 @@ class Combo:
     cash: CashFare | None = None
     milhas_ida: Offer | None = None
     milhas_volta: Offer | None = None
+    cotacoes: dict[str, float] = field(default_factory=lambda: dict(COTACOES_FALLBACK))
 
     @property
     def noites(self) -> int:
         return (date.fromisoformat(self.volta) - date.fromisoformat(self.ida)).days
+
+    @property
+    def programas(self) -> str:
+        """Programas de milhagem dos dois trechos, ex.: ``smiles/aeroplan``."""
+        pernas = [o.source for o in (self.milhas_ida, self.milhas_volta) if o]
+        if not pernas:
+            return "—"
+        return pernas[0] if len(set(pernas)) == 1 else "/".join(pernas)
+
+    @property
+    def assentos(self) -> int | None:
+        """Assentos do trecho mais apertado — é ele que limita a reserva."""
+        vagas = [o.seats for o in (self.milhas_ida, self.milhas_volta) if o and o.seats is not None]
+        return min(vagas) if vagas else None
 
     @property
     def milhas_total(self) -> int | None:
@@ -54,9 +102,28 @@ class Combo:
 
     @property
     def taxas_total(self) -> float | None:
+        """Taxas dos dois trechos somadas, já convertidas para BRL."""
+        valor, _ = self._taxas()
+        return valor
+
+    @property
+    def taxas_exatas(self) -> bool:
+        """Falso quando alguma perna precisou de cotação estimada."""
+        _, exato = self._taxas()
+        return exato
+
+    def _taxas(self) -> tuple[float | None, bool]:
         if self.milhas_ida is None or self.milhas_volta is None:
-            return None
-        return (self.milhas_ida.taxes or 0.0) + (self.milhas_volta.taxes or 0.0)
+            return None, True
+        total = 0.0
+        exato = True
+        for oferta in (self.milhas_ida, self.milhas_volta):
+            valor, ok = converter(oferta.taxes or 0.0, oferta.taxes_currency, self.cotacoes)
+            if valor is None:
+                return None, False  # moeda sem cotação — não dá para comparar
+            total += valor
+            exato = exato and ok
+        return total, exato
 
     @property
     def cpm(self) -> float | None:
@@ -64,7 +131,9 @@ class Combo:
         milhas = self.milhas_total
         if not milhas or self.cash is None:
             return None
-        taxas = self.taxas_total or 0.0
+        taxas = self.taxas_total
+        if taxas is None:
+            return None
         economia = self.cash.price - taxas
         if economia <= 0:
             return 0.0
@@ -194,11 +263,17 @@ def preencher_milhas(
     *,
     cabin: str = "Y",
     sources: str | None = None,
+    min_assentos: int = 1,
 ) -> None:
     """Busca o resgate em milhas de cada perna e casa com os combos, no lugar.
 
     Faz duas chamadas ao seats.aero (uma por sentido) cobrindo a janela
     inteira, em vez de uma por combo — a grade toda cabe em dois requests.
+
+    ``min_assentos`` existe porque a API marca ``YAvailable: true`` em
+    ofertas com ``YRemainingSeats: 0``. Sem o filtro, a tarifa mais barata
+    da grade costuma ser justamente uma que não dá para reservar — e ela
+    envenena o cpm para cima.
     """
     from .format import to_offers
 
@@ -217,11 +292,14 @@ def preencher_milhas(
             cabin=CABIN_API_NAME.get(cabin),
             sources=sources,
         )
-        # Guarda a oferta mais barata de cada data.
+        # Guarda a oferta mais barata de cada data, entre as reserváveis.
         por_data: dict[str, Offer] = {}
         for linha in linhas:
             for oferta in to_offers(linha):
                 if oferta.cabin != cabin or oferta.miles is None:
+                    continue
+                # Assento desconhecido (None) passa; zero explícito não.
+                if oferta.seats is not None and oferta.seats < min_assentos:
                     continue
                 atual = por_data.get(oferta.date)
                 if atual is None or oferta.miles < atual.miles:
@@ -253,19 +331,33 @@ def render(lista: Sequence[Combo]) -> str:
         return "Nenhuma combinação para comparar."
 
     cab = (
-        f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<12} "
-        f"{'Voo':<9} {'Milhas':>9}  {'Taxas':>9}  {'R$/1k mi':>9}  Veredito"
+        f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<10} "
+        f"{'Voo':<9} {'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
+        f"{'R$/1k mi':>9}  Veredito"
     )
     linhas = [cab, "-" * len(cab)]
+    aproximado = False
     for c in sorted(lista, key=lambda x: (x.cash.price if x.cash else 10**9)):
         preco = f"R$ {c.cash.price:,}".replace(",", ".") if c.cash else "—"
-        cia = c.cash.airline[:12] if c.cash else "—"
+        cia = c.cash.airline[:10] if c.cash else "—"
         voo = c.cash.stops_label if c.cash else "—"
         milhas = f"{c.milhas_total:,}".replace(",", ".") if c.milhas_total else "—"
         taxas = f"R$ {c.taxas_total:,.0f}".replace(",", ".") if c.taxas_total is not None else "—"
-        cpm = f"{c.cpm:,.2f}".replace(".", ",") if c.cpm else "—"
+        vagas = str(c.assentos) if c.assentos is not None else "—"
+        if c.cpm:
+            marca = "" if c.taxas_exatas else "~"
+            aproximado = aproximado or not c.taxas_exatas
+            cpm = f"{marca}{c.cpm:,.2f}".replace(".", ",")
+        else:
+            cpm = "—"
         linhas.append(
-            f"{c.ida:<11} {c.volta:<11} {c.noites:>2}  {preco:>10}  {cia:<12} "
-            f"{voo:<9} {milhas:>9}  {taxas:>9}  {cpm:>9}  {c.veredito}"
+            f"{c.ida:<11} {c.volta:<11} {c.noites:>2}  {preco:>10}  {cia:<10} "
+            f"{voo:<9} {milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
+            f"{cpm:>9}  {c.veredito}"
+        )
+    if aproximado:
+        linhas.append(
+            "\n~ taxas convertidas com cotação estimada — passe --cotacao USD=x,CAD=y "
+            "para o câmbio do dia."
         )
     return "\n".join(linhas)

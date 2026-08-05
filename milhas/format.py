@@ -19,11 +19,15 @@ class Offer:
     cabin: str  # Y / W / J / F
     miles: int | None
     taxes: float | None
-    currency: str
+    currency: str  # símbolo para exibição, ex.: "R$ "
     seats: int | None
     airlines: str
     direct: bool
     source: str
+    # Código ISO da moeda das taxas (BRL, USD, CAD...). Separado de
+    # ``currency`` porque o símbolo é ambíguo — "$" serve para USD e CAD — e
+    # a conversão precisa do código, não do símbolo.
+    taxes_currency: str = ""
 
     @property
     def cabin_label(self) -> str:
@@ -82,6 +86,7 @@ def to_offers(availability: dict[str, Any]) -> list[Offer]:
                 airlines=str(availability.get(f"{code}Airlines") or "").strip(),
                 direct=direct,
                 source=source,
+                taxes_currency=str(availability.get("TaxesCurrency") or "").strip().upper(),
             )
         )
     return offers

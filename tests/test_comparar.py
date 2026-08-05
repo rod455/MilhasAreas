@@ -29,12 +29,38 @@ from milhas.historico import (
 )
 
 
-def oferta(miles, taxes=100.0, data="2027-02-03"):
+def oferta(miles, taxes=100.0, data="2027-02-03", moeda="BRL", seats=2, source="smiles"):
     return Offer(
         availability_id="x", date=data, origin="CNF", destination="SSA",
-        cabin="Y", miles=miles, taxes=taxes, currency="BRL", seats=2,
-        airlines="G3", direct=True, source="smiles",
+        cabin="Y", miles=miles, taxes=taxes, currency=moeda, seats=seats,
+        airlines="G3", direct=True, source=source, taxes_currency=moeda,
     )
+
+
+class ClienteFalso:
+    """Devolve disponibilidades cruas sem tocar na rede."""
+
+    def __init__(self, linhas):
+        self.linhas = linhas
+
+    def search_all(self, **kwargs):
+        return list(self.linhas)
+
+
+def disponibilidade(source, miles, seats, data="2027-02-03", origem="CNF", destino="SSA"):
+    return {
+        "ID": f"{source}-{data}",
+        "Date": data,
+        "Source": source,
+        "TaxesCurrency": "BRL",
+        "Route": {"OriginAirport": origem, "DestinationAirport": destino},
+        "YAvailable": True,
+        "YMileageCost": str(miles),
+        "YDirectMileageCost": miles,
+        "YDirect": True,
+        "YTotalTaxes": 3500,
+        "YRemainingSeats": seats,
+    }
 
 
 class TestPascoaECarnaval(unittest.TestCase):
@@ -141,6 +167,152 @@ class TestCpm(unittest.TestCase):
         rende = self._combo(3000, 20000, 100)
         self.assertIs(melhor([barato, rende]), barato)
         self.assertIs(melhor_cpm([barato, rende]), rende)
+
+
+class TestConversaoDeMoeda(unittest.TestCase):
+    """As taxas vêm na moeda do programa — comparar com preço em BRL exige converter."""
+
+    def _combo(self, moeda, taxa_por_perna):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.cash = CashFare(price=2000, currency="BRL")
+        c.milhas_ida = oferta(10000, taxa_por_perna, moeda=moeda)
+        c.milhas_volta = oferta(10000, taxa_por_perna, moeda=moeda, data="2027-02-10")
+        return c
+
+    def test_brl_nao_converte_e_e_exato(self):
+        c = self._combo("BRL", 50.0)
+        self.assertEqual(c.taxas_total, 100.0)
+        self.assertTrue(c.taxas_exatas)
+
+    def test_usd_e_convertido(self):
+        c = self._combo("USD", 10.0)
+        c.cotacoes["USD"] = 5.0
+        self.assertEqual(c.taxas_total, 100.0)  # 10 USD × 2 pernas × 5,0
+
+    def test_usd_nao_convertido_seria_muito_mais_barato(self):
+        # O bug original: USD 10 virava R$ 10 e o resgate parecia melhor.
+        usd = self._combo("USD", 10.0)
+        usd.cotacoes["USD"] = 5.0
+        brl = self._combo("BRL", 10.0)
+        self.assertLess(usd.cpm, brl.cpm)
+
+    def test_moeda_estrangeira_marca_como_estimado(self):
+        self.assertFalse(self._combo("CAD", 40.0).taxas_exatas)
+
+    def test_moeda_sem_cotacao_nao_inventa_numero(self):
+        c = self._combo("JPY", 1000.0)
+        self.assertIsNone(c.taxas_total)
+        self.assertIsNone(c.cpm)
+
+    def test_simbolo_de_real_conta_como_brl(self):
+        self.assertTrue(self._combo("R$", 50.0).taxas_exatas)
+
+    def test_moeda_vazia_assume_brl(self):
+        self.assertTrue(self._combo("", 50.0).taxas_exatas)
+
+    def test_converter_direto(self):
+        from milhas.comparar import converter
+
+        self.assertEqual(converter(None, "USD", {"USD": 5.0}), (None, True))
+        self.assertEqual(converter(10.0, "BRL", {}), (10.0, True))
+        self.assertEqual(converter(10.0, "usd", {"USD": 5.0}), (50.0, False))
+        self.assertEqual(converter(10.0, "XYZ", {}), (None, False))
+
+
+class TestFiltroDeAssentos(unittest.TestCase):
+    """A API marca YAvailable=true em oferta com YRemainingSeats=0."""
+
+    def _rodar(self, linhas, **kwargs):
+        from milhas.comparar import preencher_milhas
+
+        grade = combos(["2027-02-03"], ["2027-02-10"], "CNF", "SSA")
+        preencher_milhas(grade, ClienteFalso(linhas), **kwargs)
+        return grade[0]
+
+    def test_descarta_oferta_sem_assento(self):
+        linhas = [
+            disponibilidade("american", 7500, seats=0),
+            disponibilidade("smiles", 19000, seats=9),
+            disponibilidade("american", 7500, seats=0, data="2027-02-10",
+                            origem="SSA", destino="CNF"),
+            disponibilidade("smiles", 19000, seats=9, data="2027-02-10",
+                            origem="SSA", destino="CNF"),
+        ]
+        combo = self._rodar(linhas)
+        # A mais barata (7.500) não é reservável; tem que cair para a de 19.000.
+        self.assertEqual(combo.milhas_ida.source, "smiles")
+        self.assertEqual(combo.milhas_total, 38000)
+
+    def test_sem_filtro_a_mais_barata_seria_a_inutil(self):
+        linhas = [
+            disponibilidade("american", 7500, seats=0),
+            disponibilidade("smiles", 19000, seats=9),
+            disponibilidade("american", 7500, seats=0, data="2027-02-10",
+                            origem="SSA", destino="CNF"),
+            disponibilidade("smiles", 19000, seats=9, data="2027-02-10",
+                            origem="SSA", destino="CNF"),
+        ]
+        combo = self._rodar(linhas, min_assentos=0)
+        self.assertEqual(combo.milhas_ida.source, "american")
+
+    def test_assento_desconhecido_e_mantido(self):
+        linha = disponibilidade("smiles", 19000, seats=None)
+        linha["YRemainingSeats"] = None
+        volta = disponibilidade("smiles", 19000, seats=None, data="2027-02-10",
+                                origem="SSA", destino="CNF")
+        volta["YRemainingSeats"] = None
+        combo = self._rodar([linha, volta])
+        self.assertIsNotNone(combo.milhas_ida)
+
+    def test_min_assentos_maior(self):
+        linhas = [
+            disponibilidade("smiles", 19000, seats=2),
+            disponibilidade("smiles", 19000, seats=2, data="2027-02-10",
+                            origem="SSA", destino="CNF"),
+        ]
+        self.assertIsNone(self._rodar(linhas, min_assentos=4).milhas_ida)
+
+    def test_assentos_reporta_a_perna_mais_apertada(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.milhas_ida = oferta(10000, seats=9)
+        c.milhas_volta = oferta(10000, seats=2, data="2027-02-10")
+        self.assertEqual(c.assentos, 2)
+
+    def test_programas_de_pernas_diferentes(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.milhas_ida = oferta(10000, source="smiles")
+        c.milhas_volta = oferta(10000, source="aeroplan", data="2027-02-10")
+        self.assertEqual(c.programas, "smiles/aeroplan")
+
+    def test_programa_unico_nao_repete(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.milhas_ida = oferta(10000, source="smiles")
+        c.milhas_volta = oferta(10000, source="smiles", data="2027-02-10")
+        self.assertEqual(c.programas, "smiles")
+
+
+class TestParseCotacao(unittest.TestCase):
+    def test_le_pares(self):
+        from milhas.cli import parse_cotacao
+
+        self.assertEqual(parse_cotacao("USD=5.40,CAD=3.95"), {"USD": 5.40, "CAD": 3.95})
+
+    def test_normaliza_caixa_e_espaco(self):
+        from milhas.cli import parse_cotacao
+
+        self.assertEqual(parse_cotacao(" usd = 5.4 "), {"USD": 5.4})
+
+    def test_valor_faltando_levanta(self):
+        from milhas.cli import parse_cotacao
+
+        with self.assertRaises(ValueError):
+            parse_cotacao("USD")
+
+    def test_valor_invalido_levanta(self):
+        from milhas.cli import parse_cotacao
+
+        with self.assertRaises(ValueError):
+            parse_cotacao("USD=abc")
 
 
 class TestHistorico(unittest.TestCase):
