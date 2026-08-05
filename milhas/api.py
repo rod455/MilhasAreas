@@ -259,13 +259,15 @@ class SeatsAeroClient:
             },
         )
 
-    def search_all(self, *, max_pages: int = 20, **kwargs: Any) -> Iterator[dict[str, Any]]:
-        """Percorre a paginação e entrega cada disponibilidade individualmente."""
+    def _paginate(
+        self, fetch: Any, *, max_pages: int, kwargs: dict[str, Any]
+    ) -> Iterator[dict[str, Any]]:
+        """Percorre a paginação por cursor, caindo para ``skip`` quando ele não avança."""
         cursor: int | None = kwargs.pop("cursor", None)
         skip: int | None = kwargs.pop("skip", None)
 
         for _ in range(max_pages):
-            page = self.search(cursor=cursor, skip=skip, **kwargs)
+            page = fetch(cursor=cursor, skip=skip, **kwargs)
             rows = page.get("data") or []
             yield from rows
 
@@ -280,28 +282,44 @@ class SeatsAeroClient:
                 skip = (skip or 0) + len(rows)
                 cursor = None
 
-    def cached(
+    def search_all(self, *, max_pages: int = 20, **kwargs: Any) -> Iterator[dict[str, Any]]:
+        """Percorre a paginação e entrega cada disponibilidade individualmente."""
+        return self._paginate(self.search, max_pages=max_pages, kwargs=kwargs)
+
+    def availability(
         self,
         *,
-        origin: str | list[str],
-        destination: str | list[str],
+        source: str,
+        cabin: str | None = None,
         start_date: str | None = None,
         end_date: str | None = None,
-        cabin: str | None = None,
-        sources: str | list[str] | None = None,
+        origin_region: str | None = None,
+        destination_region: str | None = None,
+        take: int = 500,
+        skip: int | None = None,
+        cursor: int | None = None,
+        order_by: str | None = None,
     ) -> dict[str, Any]:
-        """Consulta o cache do seats.aero — mais barato em rate limit que /search."""
+        """Disponibilidade em lote de um programa inteiro, sem par origem/destino."""
         return self._get(
-            "/cached",
+            "/availability",
             {
-                "origin_airport": origin,
-                "destination_airport": destination,
+                "source": source,
+                "cabin": cabin,
                 "start_date": start_date,
                 "end_date": end_date,
-                "cabin": cabin,
-                "sources": sources,
+                "origin_region": origin_region,
+                "destination_region": destination_region,
+                "take": take,
+                "skip": skip,
+                "cursor": cursor,
+                "order_by": order_by,
             },
         )
+
+    def availability_all(self, *, max_pages: int = 5, **kwargs: Any) -> Iterator[dict[str, Any]]:
+        """Paginação do ``/availability`` — cuidado: um programa inteiro é enorme."""
+        return self._paginate(self.availability, max_pages=max_pages, kwargs=kwargs)
 
     def routes(self, source: str) -> Any:
         """Todas as rotas cobertas por um programa (ex.: ``lifemiles``, ``smiles``)."""

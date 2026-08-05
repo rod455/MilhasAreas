@@ -30,14 +30,21 @@ python3 -m milhas search --de GRU --para LIS \
   --inicio 2026-09-01 --fim 2026-09-30 --cabine business
 ```
 
-```
-Data        Rota      Cabine     Milhas   Taxas      Assentos  Cias   Voo      Programa
-----------  --------  ---------  -------  ---------  --------  -----  -------  ---------
-2026-09-14  GRU→LIS   Executiva  60.000   R$ 312,40  2         TP     direto   smiles
-2026-09-22  GRU→LIS   Executiva  72.500   R$ 298,10  4         LH,LX  conexão  lifemiles
+Saída real de uma consulta em 2026-08-04:
 
-Melhor preço — Executiva: 60.000 (2026-09-14, smiles)
 ```
+Data        Rota     Cabine     Milhas   Taxas      Assentos  Cias  Voo      Programa
+----------  -------  ---------  -------  ---------  --------  ----  -------  ----------
+2026-09-15  GRU→LIS  Executiva  69.000   USD 27,70  9         UX    conexão  flyingblue
+2026-09-16  GRU→LIS  Executiva  142.400  CAD 23,50  2         AC    conexão  aeroplan
+2026-09-05  GRU→LIS  Executiva  180.000  USD 0,00   1         QR    conexão  qatar
+
+Melhor preço — Executiva: 69.000 (2026-09-15, flyingblue)
+
+32 datas retornadas, 12 ofertas após filtros.
+```
+
+As taxas saem na moeda que o programa cobra (`TaxesCurrency`), não convertidas.
 
 Vários aeroportos de uma vez, só voos diretos, teto de milhas:
 
@@ -66,9 +73,18 @@ python3 -m milhas trips <ID>
 Outros comandos:
 
 ```bash
-python3 -m milhas cached --de GRU --para LIS      # cache: mais leve no rate limit
 python3 -m milhas routes smiles                    # rotas cobertas por um programa
+python3 -m milhas get <ID>                         # uma disponibilidade pelo ID
 python3 -m milhas --help
+```
+
+Varrer um programa inteiro sem fixar par origem/destino (`/availability`), útil
+para garimpar promoção:
+
+```bash
+python3 -m milhas bulk smiles --cabine business \
+  --inicio 2026-09-01 --fim 2026-09-30 \
+  --regiao-origem "South America" --regiao-destino Europe --max-paginas 2
 ```
 
 ### Flags do `search`
@@ -89,16 +105,23 @@ python3 -m milhas --help
 
 O rate limit restante é impresso no `stderr` depois de cada consulta.
 
-## Validar na primeira execução
+## O que foi verificado contra a API real
 
-O formatador foi escrito contra o schema documentado da Partner API, mas ainda
-não foi exercitado contra uma resposta real. Na primeira consulta, rode também
-com `--raw` e confira dois pontos:
+Consultas feitas em 2026-08-04 com uma chave `pro_`, contra `/search`,
+`/availability`, `/routes` e `/trips`:
 
-- **Taxas** — o código assume que `*TotalTaxes` vem em centavos e divide por 100.
-  Se o valor exibido estiver 100× errado, ajuste `to_offers` em `milhas/format.py`.
-- **Nomes dos campos** — `to_offers` usa `.get()` em tudo, então campo faltando
-  vira `—` em vez de quebrar. Colunas todas vazias indicam nome diferente.
+- **Taxas em centavos** — confirmado. `YTotalTaxes: 3250` com `TaxesCurrency:
+  "USD"` é US$ 32,50.
+- **Sem `TaxesCurrencySymbol`** — a resposta traz só `TaxesCurrency` (`USD`,
+  `CAD`, `BRL`). A tabela imprime o código antes do valor: `USD 27,70`.
+- **Campos `*Raw`** — existem em paralelo aos consolidados e são mais
+  permissivos (`JAvailableRaw: true` com `JAvailable: false`). O código usa os
+  consolidados de propósito; os `Raw` incluem disponibilidade que o programa não
+  confirma na busca normal.
+- **`*DirectMileageCost` vem 0** quando não há voo direto — por isso o custo
+  direto só substitui o padrão se for diferente de zero.
+- **Não existe endpoint `/cached`** — retorna 404 em HTML. O equivalente em
+  lote é `/availability?source=...`, exposto no subcomando `bulk`.
 
 ## Estrutura
 
@@ -113,8 +136,10 @@ tests/
 
 ## Rodando no Claude Code na web
 
-O ambiente remoto padrão bloqueia `seats.aero` na política de egress (403 no
-CONNECT), então as consultas só funcionam localmente. Para liberar, mude a
-política de rede do ambiente para permitir `seats.aero` —
+Depende da política de egress do ambiente. Num ambiente com saída liberada as
+consultas funcionam normalmente — foi assim que a validação acima foi feita. Se
+a política bloquear, o erro aparece como 403/407 no CONNECT, antes do TLS subir,
+e o cliente reporta isso como bloqueio de rede, não como chave inválida. Para
+liberar, ajuste a política de rede do ambiente —
 [docs](https://code.claude.com/docs/en/claude-code-on-the-web). Guarde a chave
 como variável de ambiente do ambiente, não no chat.

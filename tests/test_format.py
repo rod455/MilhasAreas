@@ -114,6 +114,56 @@ class TestOrdenacao(unittest.TestCase):
         self.assertIsNone(sort_offers(offers, key="miles")[-1].miles)
 
 
+# Recorte fiel de uma resposta real do /search (flyingblue, GRU→LIS): sem
+# TaxesCurrencySymbol, com os campos *Raw que não devem ser usados no lugar dos
+# consolidados — JAvailableRaw é True enquanto JAvailable é False.
+REAL_RESPONSE = {
+    "ID": "32OZFK3u1U55r8eHFAe6odRf3Qq",
+    "Date": "2026-09-01",
+    "ParsedDate": "2026-09-01T00:00:00Z",
+    "Source": "flyingblue",
+    "TaxesCurrency": "USD",
+    "Route": {"OriginAirport": "GRU", "DestinationAirport": "LIS", "Source": "flyingblue"},
+    "YAvailable": True,
+    "YAvailableRaw": True,
+    "YMileageCost": "136500",
+    "YMileageCostRaw": 136500,
+    "YDirectMileageCost": 0,
+    "YTotalTaxes": 3250,
+    "YRemainingSeats": 6,
+    "YRemainingSeatsRaw": 9,
+    "YAirlines": "AF",
+    "YAirlinesRaw": "AF, KL",
+    "YDirect": False,
+    "JAvailable": False,
+    "JAvailableRaw": True,
+    "JMileageCost": "0",
+    "JMileageCostRaw": 324000,
+    "WAvailable": False,
+    "FAvailable": False,
+}
+
+
+class TestRespostaReal(unittest.TestCase):
+    def test_so_conta_cabine_consolidada_nao_a_raw(self):
+        offers = to_offers(REAL_RESPONSE)
+        self.assertEqual([o.cabin for o in offers], ["Y"])
+
+    def test_taxas_em_centavos_com_moeda_sem_simbolo(self):
+        offer = to_offers(REAL_RESPONSE)[0]
+        self.assertAlmostEqual(offer.taxes, 32.50, places=2)
+        self.assertEqual(offer.currency, "USD")
+
+    def test_custo_direto_zerado_nao_zera_as_milhas(self):
+        # YDirectMileageCost é 0 num voo com conexão; vale o YMileageCost.
+        self.assertEqual(to_offers(REAL_RESPONSE)[0].miles, 136500)
+
+    def test_tabela_formata_moeda_em_padrao_brasileiro(self):
+        table = render_table(to_offers(REAL_RESPONSE))
+        self.assertIn("USD 32,50", table)
+        self.assertIn("136.500", table)
+
+
 class TestRender(unittest.TestCase):
     def test_tabela_tem_uma_linha_por_oferta(self):
         table = render_table(sort_offers(to_offers(AVAILABILITY)))
@@ -121,6 +171,10 @@ class TestRender(unittest.TestCase):
         self.assertIn("60.000", table)
         self.assertIn("R$ 312,40".replace(",", "."), table.replace(",", "."))
         self.assertEqual(len(table.splitlines()), 4)  # cabeçalho + régua + 2
+
+    def test_taxas_ausentes_viram_travessao(self):
+        table = render_table(to_offers({"JAvailable": True}))
+        self.assertIn("—", table)
 
     def test_lista_vazia_tem_mensagem(self):
         self.assertIn("Nenhuma disponibilidade", render_table([]))

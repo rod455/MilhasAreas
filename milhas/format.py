@@ -52,6 +52,7 @@ def to_offers(availability: dict[str, Any]) -> list[Offer]:
     source = availability.get("Source") or route.get("Source") or "?"
     date = availability.get("Date") or availability.get("ParsedDate") or "?"
     availability_id = str(availability.get("ID") or availability.get("Id") or "")
+    # A resposta real traz só TaxesCurrency ("USD", "CAD", "BRL"); o símbolo é opcional.
     currency = availability.get("TaxesCurrencySymbol") or availability.get("TaxesCurrency") or ""
 
     offers: list[Offer] = []
@@ -120,13 +121,22 @@ def sort_offers(offers: list[Offer], key: str = "miles") -> list[Offer]:
 _HEADERS = ["Data", "Rota", "Cabine", "Milhas", "Taxas", "Assentos", "Cias", "Voo", "Programa"]
 
 
+def _money(offer: Offer) -> str:
+    """Formata as taxas no padrão brasileiro, prefixadas pela moeda: ``USD 27,70``."""
+    if offer.taxes is None:
+        return "—"
+    value = f"{offer.taxes:,.2f}".replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+    currency = offer.currency.strip()
+    return f"{currency} {value}" if currency else value
+
+
 def _cell(offer: Offer) -> list[str]:
     return [
         offer.date,
         f"{offer.origin}→{offer.destination}",
         offer.cabin_label,
         f"{offer.miles:,}".replace(",", ".") if offer.miles is not None else "—",
-        f"{offer.currency}{offer.taxes:,.2f}" if offer.taxes is not None else "—",
+        _money(offer),
         str(offer.seats) if offer.seats is not None else "—",
         offer.airlines or "—",
         "direto" if offer.direct else "conexão",

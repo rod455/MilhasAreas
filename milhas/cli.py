@@ -93,27 +93,40 @@ def cmd_search(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_cached(client: SeatsAeroClient, args: argparse.Namespace) -> int:
+def cmd_bulk(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     cabins = parse_cabins(args.cabine)
     api_cabin = CABIN_API_NAME[next(iter(cabins))] if cabins and len(cabins) == 1 else None
 
-    payload = client.cached(
-        origin=args.de,
-        destination=args.para,
-        start_date=args.inicio,
-        end_date=args.fim,
-        cabin=api_cabin,
-        sources=args.programas,
+    rows = list(
+        client.availability_all(
+            source=args.programa,
+            cabin=api_cabin,
+            start_date=args.inicio,
+            end_date=args.fim,
+            origin_region=args.regiao_origem,
+            destination_region=args.regiao_destino,
+            max_pages=args.max_paginas,
+        )
     )
 
     if args.raw:
-        dump(payload)
+        dump(rows)
         return 0
 
-    rows = payload.get("data") if isinstance(payload, dict) else payload
-    offers = [offer for row in (rows or []) for offer in to_offers(row)]
-    offers = sort_offers(filter_offers(offers, cabins=cabins), key=args.ordenar)
+    offers = [offer for row in rows for offer in to_offers(row)]
+    offers = filter_offers(
+        offers,
+        cabins=cabins,
+        max_miles=args.max_milhas,
+        min_seats=args.min_assentos,
+        direct_only=args.direto,
+    )
+    offers = sort_offers(offers, key=args.ordenar)
+    if args.limite:
+        offers = offers[: args.limite]
+
     print(render_table(offers))
+    print(f"\n{len(rows)} datas retornadas, {len(offers)} ofertas após filtros.")
     return 0
 
 
@@ -144,30 +157,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raw", action="store_true", help="Imprime o JSON cru da API.")
     sub = parser.add_subparsers(dest="comando", required=True)
 
-    def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--de", required=True, help="Origem IATA, ex.: GRU ou GRU,VCP,CGH.")
-        p.add_argument("--para", required=True, help="Destino IATA, ex.: LIS ou LIS,OPO,MAD.")
+    def add_raw(p: argparse.ArgumentParser) -> None:
+        # default=SUPPRESS para o --raw do subcomando não sobrescrever o global com False.
+        p.add_argument(
+            "--raw",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="Imprime o JSON cru da API.",
+        )
+
+    def add_filtros(p: argparse.ArgumentParser) -> None:
         p.add_argument("--cabine", help="economy, premium, business, first (pode combinar).")
-        p.add_argument("--programas", help="Fontes, ex.: smiles,lifemiles,aeroplan.")
+        p.add_argument("--direto", action="store_true", help="Somente voos diretos.")
+        p.add_argument("--max-milhas", type=int, help="Descarta ofertas acima deste custo.")
+        p.add_argument("--min-assentos", type=int, help="Mínimo de assentos restantes.")
         p.add_argument("--ordenar", choices=["miles", "date"], default="miles")
+        p.add_argument("--limite", type=int, default=40, help="Máximo de linhas exibidas.")
+        add_raw(p)
 
     s = sub.add_parser("search", help="Busca disponibilidade ao vivo.")
-    add_common(s)
+    s.add_argument("--de", required=True, help="Origem IATA, ex.: GRU ou GRU,VCP,CGH.")
+    s.add_argument("--para", required=True, help="Destino IATA, ex.: LIS ou LIS,OPO,MAD.")
+    s.add_argument("--programas", help="Fontes, ex.: smiles,lifemiles,aeroplan.")
+    add_filtros(s)
     s.add_argument("--inicio", required=True, help="Data inicial YYYY-MM-DD.")
     s.add_argument("--fim", required=True, help="Data final YYYY-MM-DD.")
     s.add_argument("--cias", help="Filtra companhias, ex.: LH,LX,TP.")
-    s.add_argument("--direto", action="store_true", help="Somente voos diretos.")
-    s.add_argument("--max-milhas", type=int, help="Descarta ofertas acima deste custo.")
-    s.add_argument("--min-assentos", type=int, help="Mínimo de assentos restantes.")
-    s.add_argument("--limite", type=int, default=40, help="Máximo de linhas exibidas.")
     s.add_argument("--max-paginas", type=int, default=20, help="Teto de páginas paginadas.")
     s.set_defaults(func=cmd_search)
 
-    c = sub.add_parser("cached", help="Consulta o cache (mais leve no rate limit).")
-    add_common(c)
-    c.add_argument("--inicio", help="Data inicial YYYY-MM-DD.")
-    c.add_argument("--fim", help="Data final YYYY-MM-DD.")
-    c.set_defaults(func=cmd_cached)
+    b = sub.add_parser("bulk", help="Disponibilidade de um programa inteiro (/availability).")
+    b.add_argument("programa", help="Ex.: smiles, lifemiles, aeroplan, flyingblue.")
+    add_filtros(b)
+    b.add_argument("--inicio", help="Data inicial YYYY-MM-DD.")
+    b.add_argument("--fim", help="Data final YYYY-MM-DD.")
+    b.add_argument("--regiao-origem", help='Ex.: "South America", "Europe".')
+    b.add_argument("--regiao-destino", help='Ex.: "Europe", "Asia".')
+    b.add_argument("--max-paginas", type=int, default=3, help="Teto de páginas paginadas.")
+    b.set_defaults(func=cmd_bulk)
 
     r = sub.add_parser("routes", help="Lista as rotas cobertas por um programa.")
     r.add_argument("programa", help="Ex.: smiles, lifemiles, aeroplan, flyingblue.")
