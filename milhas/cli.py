@@ -155,7 +155,16 @@ def parse_cotacao(texto: str) -> dict[str, float]:
 
 
 def _janelas(args: argparse.Namespace) -> tuple[list[str], list[str], str]:
-    """Resolve as janelas de ida e volta, do preset de Carnaval ou das flags."""
+    """Resolve as janelas de ida e volta, do preset de Carnaval ou das flags.
+
+    A janela de volta vem vazia quando a busca é só de ida.
+    """
+    if getattr(args, "data", None):
+        # Dia único, sem desvio de data.
+        if getattr(args, "volta", None):
+            return [args.data], [args.volta], f"{args.data} → {args.volta}"
+        return [args.data], [], f"{args.data} (só ida)"
+
     if args.carnaval:
         festa = Carnaval.do_ano(args.carnaval)
         rotulo = (
@@ -163,12 +172,6 @@ def _janelas(args: argparse.Namespace) -> tuple[list[str], list[str], str]:
             f"terça {festa.terca:%d/%m}, cinzas {festa.cinzas:%d/%m}"
         )
         return festa.janela_ida(), festa.janela_volta(), rotulo
-    faltando = [f for f in ("ida_de", "ida_ate", "volta_de", "volta_ate") if not getattr(args, f)]
-    if faltando:
-        raise ValueError(
-            "Informe --carnaval ANO ou as quatro janelas "
-            "(--ida-de, --ida-ate, --volta-de, --volta-ate)."
-        )
     from datetime import date as _date
 
     def faixa(inicio: str, fim: str) -> list[str]:
@@ -176,6 +179,18 @@ def _janelas(args: argparse.Namespace) -> tuple[list[str], list[str], str]:
         if b < a:
             raise ValueError(f"Janela invertida: {inicio} → {fim}.")
         return janela(inicio, (b - a).days + 1)
+
+    if not args.ida_de or not args.ida_ate:
+        raise ValueError(
+            "Informe --data YYYY-MM-DD (dia único), --carnaval ANO, ou as "
+            "janelas --ida-de/--ida-ate (mais --volta-de/--volta-ate se for ida e volta)."
+        )
+
+    if getattr(args, "so_ida", False) or not (args.volta_de or args.volta_ate):
+        return faixa(args.ida_de, args.ida_ate), [], f"{args.ida_de}→{args.ida_ate} (só ida)"
+
+    if not (args.volta_de and args.volta_ate):
+        raise ValueError("Para ida e volta, informe --volta-de e --volta-ate.")
 
     return (
         faixa(args.ida_de, args.ida_ate),
@@ -225,15 +240,20 @@ def cmd_comparar(client: SeatsAeroClient | None, args: argparse.Namespace) -> in
     print()
     print(render(grade))
 
+    def trecho(c) -> str:
+        return c.ida if c.so_ida else f"{c.ida} → {c.volta}"
+
     barato = melhor(grade)
     rende = melhor_cpm(grade)
     if barato:
-        print(f"\nMais barato:  {barato.ida} → {barato.volta}  "
+        print(f"\nMais barato:  {trecho(barato)}  "
               f"R$ {barato.cash.price:,}".replace(",", ".") +
               f"  ({barato.cash.airline}, {barato.cash.stops_label})")
     if rende:
-        print(f"Milha rende mais: {rende.ida} → {rende.volta}  "
+        print(f"Milha rende mais: {trecho(rende)}  "
               f"R$ {rende.cpm:.2f}/1.000 milhas — {rende.veredito}")
+    elif client is not None and not any(c.milhas_total for c in grade):
+        print("\nSem resgate em milhas nesta rota/data para os programas consultados.")
     if falhas:
         print(f"\n{len(falhas)} busca(s) falharam:", file=sys.stderr)
         for f in falhas[:5]:
@@ -363,10 +383,17 @@ def build_parser() -> argparse.ArgumentParser:
             help="Preset: ida da quarta anterior ao sábado de Carnaval, "
                  "volta da quarta de Cinzas ao sábado seguinte.",
         )
+        p.add_argument(
+            "--data",
+            help="Dia único, sem desvio de data. Combine com --volta para ida e volta "
+                 "em datas fixas; sozinho, busca só ida.",
+        )
+        p.add_argument("--volta", help="Data única de volta, para usar junto de --data.")
         p.add_argument("--ida-de", help="Início da janela de ida YYYY-MM-DD.")
         p.add_argument("--ida-ate", help="Fim da janela de ida YYYY-MM-DD.")
         p.add_argument("--volta-de", help="Início da janela de volta YYYY-MM-DD.")
         p.add_argument("--volta-ate", help="Fim da janela de volta YYYY-MM-DD.")
+        p.add_argument("--so-ida", action="store_true", help="Busca só de ida.")
         p.add_argument("--min-noites", type=int, default=1, help="Descarta estadias curtas.")
 
     cp = sub.add_parser("comparar", help="Cruza dinheiro × milhas e calcula R$/1.000 milhas.")

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from milhas.comparar import (
+    render,
     CPM_REFERENCIA,
     Carnaval,
     Combo,
@@ -167,6 +168,79 @@ class TestCpm(unittest.TestCase):
         rende = self._combo(3000, 20000, 100)
         self.assertIs(melhor([barato, rende]), barato)
         self.assertIs(melhor_cpm([barato, rende]), rende)
+
+
+class TestSoIda(unittest.TestCase):
+    """Busca de um trecho só — volta é None em toda a cadeia."""
+
+    def _combo(self):
+        return Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+
+    def test_combos_sem_voltas_gera_um_por_data(self):
+        k = combos(["2027-01-06", "2027-01-07"], None, "PNT", "SCL")
+        self.assertEqual(len(k), 2)
+        self.assertTrue(all(c.so_ida for c in k))
+        self.assertIsNone(k[0].volta)
+
+    def test_lista_de_voltas_vazia_equivale_a_none(self):
+        self.assertEqual(len(combos(["2027-01-06"], [], "PNT", "SCL")), 1)
+
+    def test_noites_none_em_so_ida(self):
+        self.assertIsNone(self._combo().noites)
+
+    def test_legs_tem_um_trecho(self):
+        self.assertEqual(self._combo().legs(), [("2027-01-06", "PNT", "SCL")])
+
+    def test_legs_ida_e_volta_tem_dois(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        self.assertEqual(
+            c.legs(),
+            [("2027-02-03", "CNF", "SSA"), ("2027-02-10", "SSA", "CNF")],
+        )
+
+    def test_milhas_total_usa_so_a_ida(self):
+        c = self._combo()
+        c.milhas_ida = oferta(10000)
+        self.assertEqual(c.milhas_total, 10000)
+
+    def test_ida_e_volta_ainda_exige_as_duas_pernas(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.milhas_ida = oferta(10000)
+        self.assertIsNone(c.milhas_total)  # falta a volta
+
+    def test_cpm_so_ida(self):
+        c = self._combo()
+        c.cash = CashFare(price=1161, currency="BRL")
+        c.milhas_ida = oferta(10000, taxes=161.0)
+        self.assertAlmostEqual(c.cpm, 100.0)  # (1161-161)/10000*1000
+
+    def test_taxas_so_ida_nao_soma_volta(self):
+        c = self._combo()
+        c.milhas_ida = oferta(10000, taxes=50.0)
+        self.assertEqual(c.taxas_total, 50.0)
+
+    def test_render_so_ida_nao_mostra_coluna_volta(self):
+        c = self._combo()
+        c.cash = CashFare(price=1161, currency="BRL", depart="09:05", arrive="12:14")
+        saida = render([c])
+        self.assertIn("Data", saida)
+        self.assertNotIn("Volta", saida)
+        self.assertIn("09:05→12:14", saida)
+
+    def test_render_ida_e_volta_mantem_coluna_volta(self):
+        c = Combo(ida="2027-02-03", volta="2027-02-10", origem="CNF", destino="SSA")
+        c.cash = CashFare(price=1853, currency="BRL")
+        self.assertIn("Volta", render([c]))
+
+    def test_preencher_milhas_nao_busca_volta(self):
+        from milhas.comparar import preencher_milhas
+
+        grade = combos(["2027-01-06"], None, "PNT", "SCL")
+        preencher_milhas(grade, ClienteFalso([disponibilidade(
+            "smiles", 10000, seats=4, data="2027-01-06", origem="PNT", destino="SCL")]))
+        self.assertIsNotNone(grade[0].milhas_ida)
+        self.assertIsNone(grade[0].milhas_volta)
+        self.assertEqual(grade[0].milhas_total, 10000)
 
 
 class TestConversaoDeMoeda(unittest.TestCase):

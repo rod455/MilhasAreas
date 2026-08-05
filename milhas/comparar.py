@@ -66,7 +66,7 @@ class Combo:
     """Um par ida/volta com os dois lados precificados."""
 
     ida: str
-    volta: str
+    volta: str | None  # None = só ida
     origem: str
     destino: str
     cash: CashFare | None = None
@@ -75,8 +75,21 @@ class Combo:
     cotacoes: dict[str, float] = field(default_factory=lambda: dict(COTACOES_FALLBACK))
 
     @property
-    def noites(self) -> int:
+    def so_ida(self) -> bool:
+        return self.volta is None
+
+    @property
+    def noites(self) -> int | None:
+        if self.volta is None:
+            return None
         return (date.fromisoformat(self.volta) - date.fromisoformat(self.ida)).days
+
+    def legs(self) -> list[tuple[str, str, str]]:
+        """Trechos no formato que o Google Flights espera."""
+        trechos = [(self.ida, self.origem, self.destino)]
+        if self.volta is not None:
+            trechos.append((self.volta, self.destino, self.origem))
+        return trechos
 
     @property
     def programas(self) -> str:
@@ -93,12 +106,17 @@ class Combo:
         return min(vagas) if vagas else None
 
     @property
+    def _pernas_milhas(self) -> list[Offer] | None:
+        """As ofertas de milhas necessárias, ou None se faltar alguma."""
+        precisa = [self.milhas_ida] if self.so_ida else [self.milhas_ida, self.milhas_volta]
+        if any(o is None or o.miles is None for o in precisa):
+            return None
+        return precisa  # type: ignore[return-value]
+
+    @property
     def milhas_total(self) -> int | None:
-        if self.milhas_ida is None or self.milhas_volta is None:
-            return None
-        if self.milhas_ida.miles is None or self.milhas_volta.miles is None:
-            return None
-        return self.milhas_ida.miles + self.milhas_volta.miles
+        pernas = self._pernas_milhas
+        return sum(o.miles for o in pernas) if pernas else None
 
     @property
     def taxas_total(self) -> float | None:
@@ -113,11 +131,12 @@ class Combo:
         return exato
 
     def _taxas(self) -> tuple[float | None, bool]:
-        if self.milhas_ida is None or self.milhas_volta is None:
+        pernas = self._pernas_milhas
+        if pernas is None:
             return None, True
         total = 0.0
         exato = True
-        for oferta in (self.milhas_ida, self.milhas_volta):
+        for oferta in pernas:
             valor, ok = converter(oferta.taxes or 0.0, oferta.taxes_currency, self.cotacoes)
             if valor is None:
                 return None, False  # moeda sem cotação — não dá para comparar
@@ -210,17 +229,23 @@ def janela(inicio: str, dias: int) -> list[str]:
 
 def combos(
     idas: Sequence[str],
-    voltas: Sequence[str],
+    voltas: Sequence[str] | None,
     origem: str,
     destino: str,
     *,
     min_noites: int = 1,
 ) -> list[Combo]:
-    """Produto cartesiano ida × volta, descartando voltas antes da ida."""
+    """Produto cartesiano ida × volta, descartando voltas antes da ida.
+
+    ``voltas=None`` (ou vazio) produz combos só-ida, um por data.
+    """
+    if not voltas:
+        return [Combo(ida=ida, volta=None, origem=origem, destino=destino) for ida in idas]
+
     saida = []
     for ida, volta in itertools.product(idas, voltas):
         combo = Combo(ida=ida, volta=volta, origem=origem, destino=destino)
-        if combo.noites >= min_noites:
+        if combo.noites is not None and combo.noites >= min_noites:
             saida.append(combo)
     return saida
 
@@ -241,13 +266,9 @@ def preencher_dinheiro(
     """
     cliente = client or GoogleFlightsClient()
     for combo in lista:
-        legs = [
-            (combo.ida, combo.origem, combo.destino),
-            (combo.volta, combo.destino, combo.origem),
-        ]
         try:
             fares = cliente.search(
-                legs, cabin=cabin, adults=adults, max_stops=0 if direto else None
+                combo.legs(), cabin=cabin, adults=adults, max_stops=0 if direto else None
             )
         except Exception as exc:  # noqa: BLE001 — um combo ruim não pode parar a rodada
             if on_error:
@@ -281,7 +302,7 @@ def preencher_milhas(
         return
     origem, destino = lista[0].origem, lista[0].destino
     idas = sorted({c.ida for c in lista})
-    voltas = sorted({c.volta for c in lista})
+    voltas = sorted({c.volta for c in lista if c.volta is not None})
 
     def buscar(de: str, para: str, datas: Sequence[str]) -> dict[str, Offer]:
         linhas = client.search_all(
@@ -307,10 +328,11 @@ def preencher_milhas(
         return por_data
 
     ida_por_data = buscar(origem, destino, idas)
-    volta_por_data = buscar(destino, origem, voltas)
+    volta_por_data = buscar(destino, origem, voltas) if voltas else {}
     for combo in lista:
         combo.milhas_ida = ida_por_data.get(combo.ida)
-        combo.milhas_volta = volta_por_data.get(combo.volta)
+        if combo.volta is not None:
+            combo.milhas_volta = volta_por_data.get(combo.volta)
 
 
 def melhor(lista: Iterable[Combo]) -> Combo | None:
@@ -330,11 +352,19 @@ def render(lista: Sequence[Combo]) -> str:
     if not lista:
         return "Nenhuma combinação para comparar."
 
-    cab = (
-        f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<10} "
-        f"{'Voo':<9} {'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
-        f"{'R$/1k mi':>9}  Veredito"
-    )
+    so_ida = all(c.so_ida for c in lista)
+    if so_ida:
+        cab = (
+            f"{'Data':<11} {'Dinheiro':>10}  {'Cia':<10} {'Voo':<9} {'Horário':<14} "
+            f"{'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
+            f"{'R$/1k mi':>9}  Veredito"
+        )
+    else:
+        cab = (
+            f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<10} "
+            f"{'Voo':<9} {'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
+            f"{'R$/1k mi':>9}  Veredito"
+        )
     linhas = [cab, "-" * len(cab)]
     aproximado = False
     for c in sorted(lista, key=lambda x: (x.cash.price if x.cash else 10**9)):
@@ -350,11 +380,21 @@ def render(lista: Sequence[Combo]) -> str:
             cpm = f"{marca}{c.cpm:,.2f}".replace(".", ",")
         else:
             cpm = "—"
-        linhas.append(
-            f"{c.ida:<11} {c.volta:<11} {c.noites:>2}  {preco:>10}  {cia:<10} "
-            f"{voo:<9} {milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
-            f"{cpm:>9}  {c.veredito}"
-        )
+        if so_ida:
+            horario = (
+                f"{c.cash.depart}→{c.cash.arrive}" if c.cash and c.cash.depart else "—"
+            )
+            linhas.append(
+                f"{c.ida:<11} {preco:>10}  {cia:<10} {voo:<9} {horario:<14} "
+                f"{milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
+                f"{cpm:>9}  {c.veredito}"
+            )
+        else:
+            linhas.append(
+                f"{c.ida:<11} {str(c.volta):<11} {c.noites:>2}  {preco:>10}  {cia:<10} "
+                f"{voo:<9} {milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
+                f"{cpm:>9}  {c.veredito}"
+            )
     if aproximado:
         linhas.append(
             "\n~ taxas convertidas com cotação estimada — passe --cotacao USD=x,CAD=y "
