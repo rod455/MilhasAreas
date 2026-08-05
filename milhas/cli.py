@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .api import SeatsAeroClient, SeatsAeroError
+from .valor import CUSTO_MILHEIRO_PADRAO, comparar, render as render_valor
 from .format import (
     filter_offers,
     parse_cabins,
@@ -142,6 +143,20 @@ def cmd_bulk(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cpm(client: SeatsAeroClient | None, args: argparse.Namespace) -> int:
+    print(
+        render_valor(
+            comparar(
+                milhas=args.milhas,
+                taxas=args.taxas,
+                dinheiro=args.dinheiro,
+                custo_milheiro=args.custo_milheiro,
+            )
+        )
+    )
+    return 0
+
+
 def cmd_routes(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     dump(client.routes(args.programa))
     return 0
@@ -208,6 +223,18 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--max-paginas", type=int, default=3, help="Teto de páginas paginadas.")
     b.set_defaults(func=cmd_bulk)
 
+    v = sub.add_parser("cpm", help="Milhas x dinheiro: quanto vale o milheiro no resgate.")
+    v.add_argument("--milhas", type=int, required=True, help="Milhas do resgate (total).")
+    v.add_argument("--taxas", type=float, required=True, help="Taxas do resgate em R$.")
+    v.add_argument("--dinheiro", type=float, required=True, help="Tarifa paga equivalente em R$.")
+    v.add_argument(
+        "--custo-milheiro",
+        type=float,
+        default=CUSTO_MILHEIRO_PADRAO,
+        help=f"Quanto custa 1.000 milhas para você (padrão R$ {CUSTO_MILHEIRO_PADRAO:.2f}).",
+    )
+    v.set_defaults(func=cmd_cpm, offline=True)
+
     r = sub.add_parser("routes", help="Lista as rotas cobertas por um programa.")
     r.add_argument("programa", help="Ex.: smiles, lifemiles, aeroplan, flyingblue.")
     r.set_defaults(func=cmd_routes)
@@ -227,8 +254,11 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = build_parser().parse_args(argv)
 
+    client = None
     try:
-        client = SeatsAeroClient(args.chave)
+        # Subcomandos offline (cpm) são só conta — não exigem chave nem rede.
+        if not getattr(args, "offline", False):
+            client = SeatsAeroClient(args.chave)
         code = args.func(client, args)
     except SeatsAeroError as exc:
         print(f"erro: {exc}", file=sys.stderr)
@@ -239,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
 
-    limite = client.rate_limit.summary()
+    limite = client.rate_limit.summary() if client else None
     if limite and not args.raw:
         print(f"[rate limit] {limite}", file=sys.stderr)
     return code

@@ -72,6 +72,25 @@ python3 -m milhas trips <ID>
 
 Outros comandos:
 
+Milhas x pagante — quanto vale o milheiro num resgate (não usa rede nem chave):
+
+```bash
+python3 -m milhas cpm --milhas 70000 --taxas 87.87 --dinheiro 1850
+```
+
+```
+Economia real ......... R$ 1.762,13  (tarifa menos as taxas do resgate)
+Valor do milheiro ..... R$ 25,17 por 1.000 milhas
+Sua régua ............. R$ 20,00 por 1.000 milhas
+
+Usar milhas VALE A PENA: cada milheiro rende R$ 25,17, acima dos R$ 20,00
+que você paga por ele. Vantagem de R$ 362,13.
+```
+
+Ajuste a régua com `--custo-milheiro` para o que você realmente paga ao comprar
+milhas. A tarifa em dinheiro você levanta na mão (Google Flights, site da cia);
+o seats.aero não traz preço pagante.
+
 ```bash
 python3 -m milhas routes smiles                    # rotas cobertas por um programa
 python3 -m milhas get <ID>                         # uma disponibilidade pelo ID
