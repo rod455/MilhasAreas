@@ -12,7 +12,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .api import SeatsAeroClient, SeatsAeroError
+from .api import CABIN_LABEL, SeatsAeroClient, SeatsAeroError
+from .comparar import (
+    Carnaval,
+    combos,
+    janela,
+    melhor,
+    melhor_cpm,
+    preencher_dinheiro,
+    preencher_milhas,
+    render,
+)
+from .dinheiro import GoogleFlightsClient
 from .format import (
     filter_offers,
     parse_cabins,
@@ -20,6 +31,15 @@ from .format import (
     sort_offers,
     summarize,
     to_offers,
+)
+from .historico import (
+    HISTORICO_PADRAO,
+    Snapshot,
+    agora_utc,
+    assinar,
+    gravar,
+    ler,
+    render_horarios,
 )
 
 CABIN_API_NAME = {"Y": "economy", "W": "premium", "J": "business", "F": "first"}
@@ -117,6 +137,129 @@ def cmd_cached(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def _janelas(args: argparse.Namespace) -> tuple[list[str], list[str], str]:
+    """Resolve as janelas de ida e volta, do preset de Carnaval ou das flags."""
+    if args.carnaval:
+        festa = Carnaval.do_ano(args.carnaval)
+        rotulo = (
+            f"Carnaval {festa.ano} — sábado {festa.sabado:%d/%m}, "
+            f"terça {festa.terca:%d/%m}, cinzas {festa.cinzas:%d/%m}"
+        )
+        return festa.janela_ida(), festa.janela_volta(), rotulo
+    faltando = [f for f in ("ida_de", "ida_ate", "volta_de", "volta_ate") if not getattr(args, f)]
+    if faltando:
+        raise ValueError(
+            "Informe --carnaval ANO ou as quatro janelas "
+            "(--ida-de, --ida-ate, --volta-de, --volta-ate)."
+        )
+    from datetime import date as _date
+
+    def faixa(inicio: str, fim: str) -> list[str]:
+        a, b = _date.fromisoformat(inicio), _date.fromisoformat(fim)
+        if b < a:
+            raise ValueError(f"Janela invertida: {inicio} → {fim}.")
+        return janela(inicio, (b - a).days + 1)
+
+    return (
+        faixa(args.ida_de, args.ida_ate),
+        faixa(args.volta_de, args.volta_ate),
+        f"{args.ida_de}→{args.ida_ate} / {args.volta_de}→{args.volta_ate}",
+    )
+
+
+def cmd_comparar(client: SeatsAeroClient | None, args: argparse.Namespace) -> int:
+    """Cruza dinheiro (Google Flights) com milhas (seats.aero)."""
+    idas, voltas, rotulo = _janelas(args)
+    cabine = next(iter(parse_cabins(args.cabine))) if args.cabine else "Y"
+    grade = combos(idas, voltas, args.de, args.para, min_noites=args.min_noites)
+
+    print(f"{rotulo}")
+    print(f"{args.de} ↔ {args.para} · {CABIN_LABEL.get(cabine, cabine)} · "
+          f"{len(grade)} combinações · buscando dinheiro...", file=sys.stderr)
+
+    falhas: list[str] = []
+    preencher_dinheiro(
+        grade,
+        cabin=cabine,
+        adults=args.adultos,
+        direto=args.direto,
+        on_error=lambda c, e: falhas.append(f"{c.ida}/{c.volta}: {e}"),
+    )
+
+    if client is not None:
+        try:
+            preencher_milhas(grade, client, cabin=cabine)
+        except SeatsAeroError as exc:
+            print(f"aviso: lado milhas indisponível ({exc})", file=sys.stderr)
+    else:
+        print(
+            "aviso: sem SEATS_AERO_API_KEY — mostrando só o lado dinheiro.",
+            file=sys.stderr,
+        )
+
+    print()
+    print(render(grade))
+
+    barato = melhor(grade)
+    rende = melhor_cpm(grade)
+    if barato:
+        print(f"\nMais barato:  {barato.ida} → {barato.volta}  "
+              f"R$ {barato.cash.price:,}".replace(",", ".") +
+              f"  ({barato.cash.airline}, {barato.cash.stops_label})")
+    if rende:
+        print(f"Milha rende mais: {rende.ida} → {rende.volta}  "
+              f"R$ {rende.cpm:.2f}/1.000 milhas — {rende.veredito}")
+    if falhas:
+        print(f"\n{len(falhas)} busca(s) falharam:", file=sys.stderr)
+        for f in falhas[:5]:
+            print(f"  {f}", file=sys.stderr)
+    return 0
+
+
+def cmd_monitorar(client: SeatsAeroClient | None, args: argparse.Namespace) -> int:
+    """Tira um retrato de preço e anexa ao histórico."""
+    caminho = Path(args.arquivo)
+    cabine = next(iter(parse_cabins(args.cabine))) if args.cabine else "Y"
+    idas, voltas, _ = _janelas(args)
+    grade = combos(idas, voltas, args.de, args.para, min_noites=args.min_noites)
+    if args.so_primeiro:
+        grade = grade[:1]
+
+    gflights = GoogleFlightsClient()
+    gravados = 0
+    for combo in grade:
+        legs = [
+            (combo.ida, combo.origem, combo.destino),
+            (combo.volta, combo.destino, combo.origem),
+        ]
+        base = dict(
+            ts=agora_utc(), origem=combo.origem, destino=combo.destino,
+            ida=combo.ida, volta=combo.volta, cabine=cabine,
+        )
+        try:
+            fares = gflights.search(legs, cabin=cabine, adults=args.adultos)
+            precos = sorted(f.price for f in fares)
+            snap = Snapshot(
+                **base, menor_preco=precos[0] if precos else None,
+                n_ofertas=len(fares), precos=precos, assinatura=assinar(precos),
+            )
+        except Exception as exc:  # noqa: BLE001 — registrar a falha é o objetivo
+            snap = Snapshot(**base, menor_preco=None, erro=f"{type(exc).__name__}: {exc}")
+        gravar(snap, caminho)
+        gravados += 1
+        marca = f"R$ {snap.menor_preco:,}".replace(",", ".") if snap.menor_preco else snap.erro
+        print(f"{snap.ts}  {combo.ida}/{combo.volta}  {marca}")
+
+    print(f"\n{gravados} retrato(s) em {caminho}", file=sys.stderr)
+    return 0
+
+
+def cmd_horarios(client: SeatsAeroClient | None, args: argparse.Namespace) -> int:
+    """Analisa o histórico e sugere a que horas rodar."""
+    print(render_horarios(ler(Path(args.arquivo))))
+    return 0
+
+
 def cmd_routes(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     dump(client.routes(args.programa))
     return 0
@@ -181,6 +324,45 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("id")
     g.set_defaults(func=cmd_get)
 
+    # ---------------------------------------------- dinheiro × milhas
+
+    def add_janelas(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--de", required=True, help="Origem IATA, ex.: CNF.")
+        p.add_argument("--para", required=True, help="Destino IATA, ex.: SSA.")
+        p.add_argument("--cabine", help="economy (padrão), premium, business, first.")
+        p.add_argument("--adultos", type=int, default=1, help="Passageiros adultos.")
+        p.add_argument(
+            "--carnaval",
+            type=int,
+            metavar="ANO",
+            help="Preset: ida da quarta anterior ao sábado de Carnaval, "
+                 "volta da quarta de Cinzas ao sábado seguinte.",
+        )
+        p.add_argument("--ida-de", help="Início da janela de ida YYYY-MM-DD.")
+        p.add_argument("--ida-ate", help="Fim da janela de ida YYYY-MM-DD.")
+        p.add_argument("--volta-de", help="Início da janela de volta YYYY-MM-DD.")
+        p.add_argument("--volta-ate", help="Fim da janela de volta YYYY-MM-DD.")
+        p.add_argument("--min-noites", type=int, default=1, help="Descarta estadias curtas.")
+
+    cp = sub.add_parser("comparar", help="Cruza dinheiro × milhas e calcula R$/1.000 milhas.")
+    add_janelas(cp)
+    cp.add_argument("--direto", action="store_true", help="Somente voos sem escala.")
+    cp.set_defaults(func=cmd_comparar, precisa_chave=False)
+
+    mo = sub.add_parser("monitorar", help="Tira um retrato de preço para o histórico.")
+    add_janelas(mo)
+    mo.add_argument("--arquivo", default=str(HISTORICO_PADRAO), help="JSONL do histórico.")
+    mo.add_argument(
+        "--so-primeiro",
+        action="store_true",
+        help="Amostra só a primeira combinação — barato para rodar de hora em hora.",
+    )
+    mo.set_defaults(func=cmd_monitorar, precisa_chave=False)
+
+    ho = sub.add_parser("horarios", help="Diz a que horas a rota costuma reprecificar.")
+    ho.add_argument("--arquivo", default=str(HISTORICO_PADRAO), help="JSONL do histórico.")
+    ho.set_defaults(func=cmd_horarios, precisa_chave=False)
+
     return parser
 
 
@@ -188,8 +370,19 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = build_parser().parse_args(argv)
 
+    # `comparar`, `monitorar` e `horarios` funcionam sem chave — o lado
+    # dinheiro não depende do seats.aero. Só exige a chave quem precisa dela.
+    precisa_chave = getattr(args, "precisa_chave", True)
+    client: SeatsAeroClient | None = None
+
     try:
-        client = SeatsAeroClient(args.chave)
+        if precisa_chave:
+            client = SeatsAeroClient(args.chave)
+        else:
+            try:
+                client = SeatsAeroClient(args.chave)
+            except SeatsAeroError:
+                client = None  # segue só com o lado dinheiro
         code = args.func(client, args)
     except SeatsAeroError as exc:
         print(f"erro: {exc}", file=sys.stderr)
@@ -200,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
 
-    limite = client.rate_limit.summary()
+    limite = client.rate_limit.summary() if client else None
     if limite and not args.raw:
         print(f"[rate limit] {limite}", file=sys.stderr)
     return code

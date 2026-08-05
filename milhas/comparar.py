@@ -1,0 +1,271 @@
+"""Cruza tarifa em dinheiro (Google Flights) com resgate em milhas (seats.aero).
+
+A pergunta que este módulo responde é sempre a mesma: *vale queimar milha?*
+A resposta é o **cpm** — quanto cada milha economiza de dinheiro:
+
+    cpm = (preço em dinheiro − taxas do resgate) / milhas × 1000
+
+Ou seja, quantos reais você "compra" com 1.000 milhas. Quanto maior, melhor
+o resgate. Abaixo do que você paga para comprar milha, não compensa.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Iterable, Sequence
+
+from .dinheiro import CashFare, GoogleFlightsClient
+from .format import Offer
+
+# Referência de mercado: comprar milha no Brasil costuma sair entre R$ 16 e
+# R$ 22 por 1.000 (varia muito com promoção). Abaixo dessa faixa, o resgate
+# está pior do que simplesmente comprar a passagem.
+CPM_REFERENCIA = 18.0
+
+# Tradução da cabine interna (Y/W/J/F) para o nome que a API do seats.aero usa.
+CABIN_API_NAME = {"Y": "economy", "W": "premium", "J": "business", "F": "first"}
+
+
+@dataclass
+class Combo:
+    """Um par ida/volta com os dois lados precificados."""
+
+    ida: str
+    volta: str
+    origem: str
+    destino: str
+    cash: CashFare | None = None
+    milhas_ida: Offer | None = None
+    milhas_volta: Offer | None = None
+
+    @property
+    def noites(self) -> int:
+        return (date.fromisoformat(self.volta) - date.fromisoformat(self.ida)).days
+
+    @property
+    def milhas_total(self) -> int | None:
+        if self.milhas_ida is None or self.milhas_volta is None:
+            return None
+        if self.milhas_ida.miles is None or self.milhas_volta.miles is None:
+            return None
+        return self.milhas_ida.miles + self.milhas_volta.miles
+
+    @property
+    def taxas_total(self) -> float | None:
+        if self.milhas_ida is None or self.milhas_volta is None:
+            return None
+        return (self.milhas_ida.taxes or 0.0) + (self.milhas_volta.taxes or 0.0)
+
+    @property
+    def cpm(self) -> float | None:
+        """Reais economizados por 1.000 milhas. ``None`` se faltar um lado."""
+        milhas = self.milhas_total
+        if not milhas or self.cash is None:
+            return None
+        taxas = self.taxas_total or 0.0
+        economia = self.cash.price - taxas
+        if economia <= 0:
+            return 0.0
+        return economia / milhas * 1000
+
+    @property
+    def veredito(self) -> str:
+        cpm = self.cpm
+        if cpm is None:
+            return "sem comparação"
+        if cpm >= CPM_REFERENCIA * 1.25:
+            return "ótimo resgate"
+        if cpm >= CPM_REFERENCIA:
+            return "vale a milha"
+        return "melhor pagar"
+
+
+def pascoa(ano: int) -> date:
+    """Domingo de Páscoa pelo algoritmo de Meeus/Butcher (calendário gregoriano)."""
+    a = ano % 19
+    b, c = divmod(ano, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mes, dia = divmod(h + l - 7 * m + 114, 31)
+    return date(ano, mes, dia + 1)
+
+
+@dataclass
+class Carnaval:
+    """As datas âncora do Carnaval de um ano."""
+
+    ano: int
+    sabado: date
+    terca: date
+    cinzas: date
+
+    @classmethod
+    def do_ano(cls, ano: int) -> "Carnaval":
+        terca = pascoa(ano) - timedelta(days=47)
+        return cls(
+            ano=ano,
+            sabado=terca - timedelta(days=3),
+            terca=terca,
+            cinzas=terca + timedelta(days=1),
+        )
+
+    @property
+    def quarta_antes(self) -> date:
+        """A quarta-feira anterior ao sábado de Carnaval."""
+        return self.sabado - timedelta(days=3)
+
+    def janela_ida(self) -> list[str]:
+        """Quarta antes do Carnaval até o sábado de Carnaval."""
+        return [
+            (self.quarta_antes + timedelta(days=i)).isoformat()
+            for i in range((self.sabado - self.quarta_antes).days + 1)
+        ]
+
+    def janela_volta(self) -> list[str]:
+        """Quarta de Cinzas até o sábado seguinte."""
+        return [(self.cinzas + timedelta(days=i)).isoformat() for i in range(4)]
+
+
+def janela(inicio: str, dias: int) -> list[str]:
+    """Lista de datas ISO a partir de ``inicio``, inclusive."""
+    primeiro = date.fromisoformat(inicio)
+    return [(primeiro + timedelta(days=i)).isoformat() for i in range(dias)]
+
+
+def combos(
+    idas: Sequence[str],
+    voltas: Sequence[str],
+    origem: str,
+    destino: str,
+    *,
+    min_noites: int = 1,
+) -> list[Combo]:
+    """Produto cartesiano ida × volta, descartando voltas antes da ida."""
+    saida = []
+    for ida, volta in itertools.product(idas, voltas):
+        combo = Combo(ida=ida, volta=volta, origem=origem, destino=destino)
+        if combo.noites >= min_noites:
+            saida.append(combo)
+    return saida
+
+
+def preencher_dinheiro(
+    lista: Iterable[Combo],
+    *,
+    cabin: str = "Y",
+    adults: int = 1,
+    client: GoogleFlightsClient | None = None,
+    direto: bool = False,
+    on_error=None,
+) -> None:
+    """Busca a tarifa em dinheiro de cada combo, no lugar.
+
+    Falha de um combo não derruba os outros — o erro vai para ``on_error``
+    e aquele combo fica sem lado dinheiro.
+    """
+    cliente = client or GoogleFlightsClient()
+    for combo in lista:
+        legs = [
+            (combo.ida, combo.origem, combo.destino),
+            (combo.volta, combo.destino, combo.origem),
+        ]
+        try:
+            fares = cliente.search(
+                legs, cabin=cabin, adults=adults, max_stops=0 if direto else None
+            )
+        except Exception as exc:  # noqa: BLE001 — um combo ruim não pode parar a rodada
+            if on_error:
+                on_error(combo, exc)
+            continue
+        if fares:
+            combo.cash = fares[0]
+
+
+def preencher_milhas(
+    lista: Sequence[Combo],
+    client,
+    *,
+    cabin: str = "Y",
+    sources: str | None = None,
+) -> None:
+    """Busca o resgate em milhas de cada perna e casa com os combos, no lugar.
+
+    Faz duas chamadas ao seats.aero (uma por sentido) cobrindo a janela
+    inteira, em vez de uma por combo — a grade toda cabe em dois requests.
+    """
+    from .format import to_offers
+
+    if not lista:
+        return
+    origem, destino = lista[0].origem, lista[0].destino
+    idas = sorted({c.ida for c in lista})
+    voltas = sorted({c.volta for c in lista})
+
+    def buscar(de: str, para: str, datas: Sequence[str]) -> dict[str, Offer]:
+        linhas = client.search_all(
+            origin=de,
+            destination=para,
+            start_date=datas[0],
+            end_date=datas[-1],
+            cabin=CABIN_API_NAME.get(cabin),
+            sources=sources,
+        )
+        # Guarda a oferta mais barata de cada data.
+        por_data: dict[str, Offer] = {}
+        for linha in linhas:
+            for oferta in to_offers(linha):
+                if oferta.cabin != cabin or oferta.miles is None:
+                    continue
+                atual = por_data.get(oferta.date)
+                if atual is None or oferta.miles < atual.miles:
+                    por_data[oferta.date] = oferta
+        return por_data
+
+    ida_por_data = buscar(origem, destino, idas)
+    volta_por_data = buscar(destino, origem, voltas)
+    for combo in lista:
+        combo.milhas_ida = ida_por_data.get(combo.ida)
+        combo.milhas_volta = volta_por_data.get(combo.volta)
+
+
+def melhor(lista: Iterable[Combo]) -> Combo | None:
+    """O combo mais barato em dinheiro."""
+    com_preco = [c for c in lista if c.cash]
+    return min(com_preco, key=lambda c: c.cash.price) if com_preco else None
+
+
+def melhor_cpm(lista: Iterable[Combo]) -> Combo | None:
+    """O combo onde a milha rende mais."""
+    com_cpm = [c for c in lista if c.cpm]
+    return max(com_cpm, key=lambda c: c.cpm) if com_cpm else None
+
+
+def render(lista: Sequence[Combo]) -> str:
+    """Tabela de texto com os dois lados lado a lado."""
+    if not lista:
+        return "Nenhuma combinação para comparar."
+
+    cab = (
+        f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<12} "
+        f"{'Voo':<9} {'Milhas':>9}  {'Taxas':>9}  {'R$/1k mi':>9}  Veredito"
+    )
+    linhas = [cab, "-" * len(cab)]
+    for c in sorted(lista, key=lambda x: (x.cash.price if x.cash else 10**9)):
+        preco = f"R$ {c.cash.price:,}".replace(",", ".") if c.cash else "—"
+        cia = c.cash.airline[:12] if c.cash else "—"
+        voo = c.cash.stops_label if c.cash else "—"
+        milhas = f"{c.milhas_total:,}".replace(",", ".") if c.milhas_total else "—"
+        taxas = f"R$ {c.taxas_total:,.0f}".replace(",", ".") if c.taxas_total is not None else "—"
+        cpm = f"{c.cpm:,.2f}".replace(".", ",") if c.cpm else "—"
+        linhas.append(
+            f"{c.ida:<11} {c.volta:<11} {c.noites:>2}  {preco:>10}  {cia:<12} "
+            f"{voo:<9} {milhas:>9}  {taxas:>9}  {cpm:>9}  {c.veredito}"
+        )
+    return "\n".join(linhas)
