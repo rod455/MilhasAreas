@@ -147,6 +147,31 @@ milhas raramente são o mesmo voo. A tabela compara *a melhor opção pagando* c
 *a melhor opção resgatando* nas mesmas datas — que é a decisão real, mas não
 garante mesmo horário nem mesma companhia.
 
+### Restringindo aos seus programas
+
+Milha que você não tem não é opção. `--programas` filtra o lado milhas; o lado
+dinheiro segue aceitando qualquer companhia.
+
+```bash
+python3 -m milhas comparar --de CNF --para SSA --carnaval 2027 --programas smiles,azul
+```
+
+Cobertura verificada na Partner API (rotas por fonte):
+
+| Programa | Fonte | Rotas |
+|---|---|---|
+| Smiles | `smiles` | 4.330 |
+| TudoAzul | `azul` | 2.998 |
+| **LATAM Pass** | — | **não existe** |
+
+`latam`, `latampass` e `tudoazul` devolvem zero rotas — o seats.aero não cobre
+o LATAM Pass. Não adianta filtrar por ele; o filtro aceita o nome e devolve
+vazio calado. Voos da LATAM continuam aparecendo normalmente no lado dinheiro.
+
+Filtrar tem custo: em CNF↔SSA, o melhor resgate vinha do Aeroplan a 20.000
+milhas (~R$ 72/1.000). Restringindo a Smiles e Azul, o melhor cai para ~R$ 46
+por 1.000 — ainda bom, mas é uma troca consciente.
+
 `--carnaval ANO` calcula as datas sozinho (Páscoa por Meeus/Butcher, menos 47
 dias): ida da quarta anterior ao sábado de Carnaval, volta da quarta de Cinzas
 ao sábado seguinte. Para outras viagens, use as janelas explícitas:
