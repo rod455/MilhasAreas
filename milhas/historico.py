@@ -42,7 +42,7 @@ class Snapshot:
     origem: str
     destino: str
     ida: str
-    volta: str
+    volta: str | None  # None quando a busca é só de ida
     cabine: str
     menor_preco: int | None
     moeda: str = "BRL"

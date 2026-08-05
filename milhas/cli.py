@@ -273,16 +273,12 @@ def cmd_monitorar(client: SeatsAeroClient | None, args: argparse.Namespace) -> i
     gflights = GoogleFlightsClient()
     gravados = 0
     for combo in grade:
-        legs = [
-            (combo.ida, combo.origem, combo.destino),
-            (combo.volta, combo.destino, combo.origem),
-        ]
         base = dict(
             ts=agora_utc(), origem=combo.origem, destino=combo.destino,
             ida=combo.ida, volta=combo.volta, cabine=cabine,
         )
         try:
-            fares = gflights.search(legs, cabin=cabine, adults=args.adultos)
+            fares = gflights.search(combo.legs(), cabin=cabine, adults=args.adultos)
             precos = sorted(f.price for f in fares)
             snap = Snapshot(
                 **base, menor_preco=precos[0] if precos else None,

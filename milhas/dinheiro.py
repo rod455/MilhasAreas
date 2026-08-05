@@ -107,6 +107,13 @@ def build_tfs(
     """
     if not 1 <= len(legs) <= 2:
         raise ValueError("Passe 1 trecho (só ida) ou 2 trechos (ida e volta).")
+    for indice, trecho in enumerate(legs):
+        if len(trecho) != 3 or not all(isinstance(campo, str) and campo for campo in trecho):
+            raise ValueError(
+                f"Trecho {indice} inválido: {trecho!r}. Esperado "
+                "(data ISO, origem, destino) com os três preenchidos — um None "
+                "aqui costuma ser trecho de volta montado à mão numa busca só de ida."
+            )
     if cabin not in SEAT_CODE:
         raise ValueError(f"Cabine desconhecida: {cabin!r}. Use uma de {sorted(SEAT_CODE)}.")
     if adults < 1:

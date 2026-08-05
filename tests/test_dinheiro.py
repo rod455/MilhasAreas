@@ -55,6 +55,21 @@ class TestBuildTfs(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_tfs([("2027-02-03", "CNF", "SSA")], adults=0)
 
+    def test_recusa_data_none(self):
+        # Montar o trecho de volta à mão numa busca só de ida produzia
+        # (None, destino, origem) e estourava um AttributeError obscuro.
+        with self.assertRaises(ValueError) as ctx:
+            build_tfs([("2027-01-06", "PNT", "SCL"), (None, "SCL", "PNT")])
+        self.assertIn("Trecho 1", str(ctx.exception))
+
+    def test_recusa_aeroporto_vazio(self):
+        with self.assertRaises(ValueError):
+            build_tfs([("2027-01-06", "", "SCL")])
+
+    def test_recusa_trecho_com_tamanho_errado(self):
+        with self.assertRaises(ValueError):
+            build_tfs([("2027-01-06", "PNT")])
+
     def test_base64_valido(self):
         base64.b64decode(build_tfs([("2027-02-03", "CNF", "SSA")]), validate=True)
 
