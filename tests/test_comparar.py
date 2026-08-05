@@ -365,6 +365,97 @@ class TestFiltroDeAssentos(unittest.TestCase):
         self.assertEqual(c.programas, "smiles")
 
 
+class TestTaxaFixa(unittest.TestCase):
+    """Azul Pelo Mundo: pontos derivados da tarifa, sem assento-prêmio."""
+
+    def test_pontos_a_partir_do_preco(self):
+        from milhas.comparar import TaxaFixa
+
+        self.assertEqual(TaxaFixa(40).pontos(1161), 46440)
+
+    def test_cpm_e_o_inverso_da_razao(self):
+        from milhas.comparar import TaxaFixa
+
+        self.assertAlmostEqual(TaxaFixa(40).cpm, 25.0)
+        self.assertAlmostEqual(TaxaFixa(50).cpm, 20.0)
+
+    def test_derivar_de_cotacao_observada(self):
+        from milhas.comparar import TaxaFixa
+
+        t = TaxaFixa.de_cotacao(46400, 1161)
+        self.assertAlmostEqual(t.pontos_por_real, 46400 / 1161)
+        self.assertEqual(t.pontos(1161), 46400)
+
+    def test_razao_precisa_ser_positiva(self):
+        from milhas.comparar import TaxaFixa
+
+        with self.assertRaises(ValueError):
+            TaxaFixa(0)
+        with self.assertRaises(ValueError):
+            TaxaFixa(-5)
+
+    def test_cotacao_com_reais_zero_levanta(self):
+        from milhas.comparar import TaxaFixa
+
+        with self.assertRaises(ValueError):
+            TaxaFixa.de_cotacao(1000, 0)
+
+    def test_combo_calcula_pontos_da_tarifa(self):
+        from milhas.comparar import TaxaFixa
+
+        c = Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+        c.cash = CashFare(price=1161, currency="BRL")
+        c.taxa_fixa = TaxaFixa(40)
+        self.assertEqual(c.pontos_taxa_fixa, 46440)
+
+    def test_sem_tarifa_nao_calcula_pontos(self):
+        from milhas.comparar import TaxaFixa
+
+        c = Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+        c.taxa_fixa = TaxaFixa(40)
+        self.assertIsNone(c.pontos_taxa_fixa)
+
+    def test_sem_taxa_fixa_nao_calcula_pontos(self):
+        c = Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+        c.cash = CashFare(price=1161, currency="BRL")
+        self.assertIsNone(c.pontos_taxa_fixa)
+
+    def test_render_mostra_coluna_e_nota(self):
+        from milhas.comparar import TaxaFixa
+
+        c = Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+        c.cash = CashFare(price=1161, currency="BRL", depart="09:05", arrive="12:14")
+        c.taxa_fixa = TaxaFixa(40)
+        saida = render([c])
+        self.assertIn("Azul Pelo Mundo", saida)
+        self.assertIn("46.440", saida)
+        self.assertIn("assento-prêmio", saida)
+
+    def test_render_sem_taxa_fixa_nao_mostra_coluna(self):
+        c = Combo(ida="2027-01-06", volta=None, origem="PNT", destino="SCL")
+        c.cash = CashFare(price=1161, currency="BRL")
+        self.assertNotIn("Azul Pelo Mundo", render([c]))
+
+
+class TestParseTaxaFixa(unittest.TestCase):
+    def test_razao_direta(self):
+        from milhas.cli import parse_taxa_fixa
+
+        self.assertAlmostEqual(parse_taxa_fixa("40").pontos_por_real, 40.0)
+
+    def test_cotacao_observada(self):
+        from milhas.cli import parse_taxa_fixa
+
+        self.assertAlmostEqual(parse_taxa_fixa("46400@1161").pontos_por_real, 46400 / 1161)
+
+    def test_texto_invalido_levanta(self):
+        from milhas.cli import parse_taxa_fixa
+
+        for ruim in ("abc", "40@", "@1161", "x@y", "0"):
+            with self.assertRaises(ValueError, msg=ruim):
+                parse_taxa_fixa(ruim)
+
+
 class TestParseCotacao(unittest.TestCase):
     def test_le_pares(self):
         from milhas.cli import parse_cotacao

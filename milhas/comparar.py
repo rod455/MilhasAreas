@@ -44,6 +44,47 @@ COTACOES_FALLBACK = {
 }
 
 
+@dataclass
+class TaxaFixa:
+    """Resgate a taxa fixa, tipo Azul Pelo Mundo na tarifa Comercial.
+
+    Programas como o Azul Pelo Mundo não dependem de assento-prêmio: eles
+    convertem a tarifa de mercado em pontos. Isso muda tudo em relação ao
+    resgate tradicional —
+
+    - não existe "disponibilidade": qualquer voo vendido pode ser emitido;
+    - o seats.aero nunca vai listar essas ofertas, porque não são award;
+    - o custo em pontos acompanha o preço em dinheiro, então monitorar a
+      tarifa já é monitorar o custo em pontos.
+
+    A Azul não publica a razão pontos/real e ela varia com rota, parceira e
+    categoria do cliente. Por isso ela entra aqui como parâmetro: você
+    consulta uma vez no site e informa o que viu.
+    """
+
+    pontos_por_real: float
+    nome: str = "Azul Pelo Mundo"
+
+    def __post_init__(self) -> None:
+        if self.pontos_por_real <= 0:
+            raise ValueError("A razão pontos/real precisa ser positiva.")
+
+    @classmethod
+    def de_cotacao(cls, pontos: float, reais: float, nome: str = "Azul Pelo Mundo") -> "TaxaFixa":
+        """Deriva a razão de uma cotação observada: 46.400 pontos por R$ 1.161."""
+        if reais <= 0:
+            raise ValueError("O valor em reais da cotação precisa ser positivo.")
+        return cls(pontos_por_real=pontos / reais, nome=nome)
+
+    def pontos(self, preco_brl: float) -> int:
+        return round(preco_brl * self.pontos_por_real)
+
+    @property
+    def cpm(self) -> float:
+        """Reais por 1.000 pontos — constante, por ser taxa fixa."""
+        return 1000.0 / self.pontos_por_real
+
+
 def converter(valor: float | None, moeda: str, cotacoes: dict[str, float]) -> tuple[float | None, bool]:
     """Converte para BRL. Devolve ``(valor, exato)``.
 
@@ -73,6 +114,14 @@ class Combo:
     milhas_ida: Offer | None = None
     milhas_volta: Offer | None = None
     cotacoes: dict[str, float] = field(default_factory=lambda: dict(COTACOES_FALLBACK))
+    taxa_fixa: TaxaFixa | None = None
+
+    @property
+    def pontos_taxa_fixa(self) -> int | None:
+        """Custo em pontos num programa de taxa fixa, derivado da tarifa."""
+        if self.taxa_fixa is None or self.cash is None:
+            return None
+        return self.taxa_fixa.pontos(self.cash.price)
 
     @property
     def so_ida(self) -> bool:
@@ -353,17 +402,19 @@ def render(lista: Sequence[Combo]) -> str:
         return "Nenhuma combinação para comparar."
 
     so_ida = all(c.so_ida for c in lista)
+    fixa = next((c.taxa_fixa for c in lista if c.taxa_fixa), None)
+    col_fixa = f"  {fixa.nome[:16]:>16}" if fixa else ""
     if so_ida:
         cab = (
             f"{'Data':<11} {'Dinheiro':>10}  {'Cia':<10} {'Voo':<9} {'Horário':<14} "
             f"{'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
-            f"{'R$/1k mi':>9}  Veredito"
+            f"{'R$/1k mi':>9}{col_fixa}  Veredito"
         )
     else:
         cab = (
             f"{'Ida':<11} {'Volta':<11} {'N':>2}  {'Dinheiro':>10}  {'Cia':<10} "
             f"{'Voo':<9} {'Milhas':>8}  {'Taxas':>8}  {'Programa':<12} {'Vagas':>5}  "
-            f"{'R$/1k mi':>9}  Veredito"
+            f"{'R$/1k mi':>9}{col_fixa}  Veredito"
         )
     linhas = [cab, "-" * len(cab)]
     aproximado = False
@@ -380,6 +431,12 @@ def render(lista: Sequence[Combo]) -> str:
             cpm = f"{marca}{c.cpm:,.2f}".replace(".", ",")
         else:
             cpm = "—"
+        if fixa:
+            pontos = c.pontos_taxa_fixa
+            val_fixa = f"  {pontos:>16,}".replace(",", ".") if pontos else f"  {'—':>16}"
+        else:
+            val_fixa = ""
+
         if so_ida:
             horario = (
                 f"{c.cash.depart}→{c.cash.arrive}" if c.cash and c.cash.depart else "—"
@@ -387,17 +444,23 @@ def render(lista: Sequence[Combo]) -> str:
             linhas.append(
                 f"{c.ida:<11} {preco:>10}  {cia:<10} {voo:<9} {horario:<14} "
                 f"{milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
-                f"{cpm:>9}  {c.veredito}"
+                f"{cpm:>9}{val_fixa}  {c.veredito}"
             )
         else:
             linhas.append(
                 f"{c.ida:<11} {str(c.volta):<11} {c.noites:>2}  {preco:>10}  {cia:<10} "
                 f"{voo:<9} {milhas:>8}  {taxas:>8}  {c.programas[:12]:<12} {vagas:>5}  "
-                f"{cpm:>9}  {c.veredito}"
+                f"{cpm:>9}{val_fixa}  {c.veredito}"
             )
     if aproximado:
         linhas.append(
             "\n~ taxas convertidas com cotação estimada — passe --cotacao USD=x,CAD=y "
             "para o câmbio do dia."
+        )
+    if fixa:
+        linhas.append(
+            f"\n{fixa.nome}: {fixa.pontos_por_real:.1f} pontos por real "
+            f"(R$ {fixa.cpm:.2f} por 1.000 pontos, fixo). Não depende de "
+            "assento-prêmio — qualquer voo da tabela pode ser emitido."
         )
     return "\n".join(linhas)

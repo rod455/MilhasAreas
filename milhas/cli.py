@@ -14,6 +14,7 @@ from typing import Any
 
 from .api import CABIN_LABEL, SeatsAeroClient, SeatsAeroError
 from .comparar import (
+    TaxaFixa,
     Carnaval,
     combos,
     janela,
@@ -137,6 +138,31 @@ def cmd_cached(client: SeatsAeroClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_taxa_fixa(texto: str, nome: str = "Azul Pelo Mundo") -> TaxaFixa:
+    """Lê a razão de conversão de um programa de taxa fixa.
+
+    Duas formas:
+      ``40``            → 40 pontos por real
+      ``46400@1161``    → cotação observada: 46.400 pontos custaram R$ 1.161
+    """
+    texto = texto.strip()
+    if "@" in texto:
+        pontos, _, reais = texto.partition("@")
+        try:
+            return TaxaFixa.de_cotacao(float(pontos), float(reais), nome=nome)
+        except ValueError as exc:
+            raise ValueError(
+                f"Cotação inválida: {texto!r}. Use PONTOS@REAIS, ex.: 46400@1161."
+            ) from exc
+    try:
+        return TaxaFixa(pontos_por_real=float(texto), nome=nome)
+    except ValueError as exc:
+        raise ValueError(
+            f"Razão inválida: {texto!r}. Use um número (pontos por real) "
+            "ou PONTOS@REAIS, ex.: 46400@1161."
+        ) from exc
+
+
 def parse_cotacao(texto: str) -> dict[str, float]:
     """Lê ``USD=5.40,CAD=3.95`` como dicionário de cotações em BRL."""
     taxas: dict[str, float] = {}
@@ -222,6 +248,11 @@ def cmd_comparar(client: SeatsAeroClient | None, args: argparse.Namespace) -> in
         taxas_cambio = parse_cotacao(args.cotacao)
         for combo in grade:
             combo.cotacoes.update(taxas_cambio)
+
+    if args.azul_pelo_mundo:
+        fixa = parse_taxa_fixa(args.azul_pelo_mundo)
+        for combo in grade:
+            combo.taxa_fixa = fixa
 
     if client is not None:
         try:
@@ -406,6 +437,14 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument(
         "--cotacao",
         help="Câmbio do dia para as taxas em moeda estrangeira, ex.: USD=5.40,CAD=3.95.",
+    )
+    cp.add_argument(
+        "--azul-pelo-mundo",
+        metavar="RAZAO",
+        help="Converte a tarifa em pontos TudoAzul (tarifa Comercial do Azul Pelo "
+             "Mundo, que não depende de assento-prêmio). Aceite a razão direta "
+             "(ex.: 40 = 40 pontos por real) ou uma cotação observada no site "
+             "(ex.: 46400@1161 = 46.400 pontos por R$ 1.161).",
     )
     cp.set_defaults(func=cmd_comparar, precisa_chave=False)
 
