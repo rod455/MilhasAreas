@@ -45,6 +45,16 @@ def dump(data: Any) -> None:
     sys.stdout.write("\n")
 
 
+def warn_truncated(client: SeatsAeroClient, flag: str) -> None:
+    """Avisa quando o teto de páginas cortou o resultado antes do fim."""
+    if client.truncated:
+        print(
+            f"aviso: a API ainda tinha mais páginas — resultado incompleto. "
+            f"Aumente {flag} ou estreite a busca.",
+            file=sys.stderr,
+        )
+
+
 # ------------------------------------------------------------------ comandos
 
 
@@ -66,6 +76,7 @@ def cmd_search(client: SeatsAeroClient, args: argparse.Namespace) -> int:
             max_pages=args.max_paginas,
         )
     )
+    warn_truncated(client, "--max-paginas")
 
     if args.raw:
         dump(rows)
@@ -108,6 +119,7 @@ def cmd_bulk(client: SeatsAeroClient, args: argparse.Namespace) -> int:
             max_pages=args.max_paginas,
         )
     )
+    warn_truncated(client, "--max-paginas")
 
     if args.raw:
         dump(rows)

@@ -114,6 +114,8 @@ class SeatsAeroClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self.rate_limit = RateLimit()
+        # True quando a última paginação parou no teto de páginas, não no fim.
+        self.truncated = False
 
     # ------------------------------------------------------------------ HTTP
 
@@ -262,25 +264,31 @@ class SeatsAeroClient:
     def _paginate(
         self, fetch: Any, *, max_pages: int, kwargs: dict[str, Any]
     ) -> Iterator[dict[str, Any]]:
-        """Percorre a paginação por cursor, caindo para ``skip`` quando ele não avança."""
-        cursor: int | None = kwargs.pop("cursor", None)
-        skip: int | None = kwargs.pop("skip", None)
+        """Percorre a paginação por ``skip``.
+
+        O campo ``cursor`` da resposta **não** é um cursor de página: é um
+        timestamp Unix que se repete de página em página. Passá-lo de volta
+        devolve a primeira página para sempre — 60 páginas viram 60 cópias das
+        mesmas 1000 linhas. Só ``skip`` avança de verdade.
+
+        Quando ``max_pages`` acaba antes de ``hasMore`` virar falso, marca
+        ``self.truncated`` para quem chamou poder avisar em vez de fingir
+        que a lista está completa.
+        """
+        kwargs.pop("cursor", None)
+        skip: int = kwargs.pop("skip", None) or 0
+        self.truncated = False
 
         for _ in range(max_pages):
-            page = fetch(cursor=cursor, skip=skip, **kwargs)
+            page = fetch(skip=skip or None, **kwargs)
             rows = page.get("data") or []
             yield from rows
 
             if not page.get("hasMore") or not rows:
                 return
+            skip += len(rows)
 
-            next_cursor = page.get("cursor")
-            if next_cursor is not None and next_cursor != cursor:
-                cursor = next_cursor
-                skip = None
-            else:
-                skip = (skip or 0) + len(rows)
-                cursor = None
+        self.truncated = True
 
     def search_all(self, *, max_pages: int = 20, **kwargs: Any) -> Iterator[dict[str, Any]]:
         """Percorre a paginação e entrega cada disponibilidade individualmente."""
